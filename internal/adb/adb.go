@@ -168,39 +168,6 @@ func (m *Manager) SelectDevice() (*Device, error) {
 	return &first, fmt.Errorf("device in state '%s'", first.State)
 }
 
-// RediscoverDevice re-runs ADB discovery and adopts the first attached device.
-// It clears any serial left over from a previous link, so the interactive UI can
-// recover when the phone reconnects on a new port or transport.
-func (m *Manager) RediscoverDevice() (*Device, error) {
-	m.Serial = ""
-	return m.SelectDevice()
-}
-
-func (m *Manager) ConnectWireless(addr string) error {
-	out, err := m.runner.Run("", "connect", addr)
-	s := strings.ToLower(out)
-	if strings.Contains(s, "connected to") {
-		m.Serial = addr
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("%s (%w)", strings.TrimSpace(out), err)
-	}
-	return fmt.Errorf("%s", strings.TrimSpace(out))
-}
-
-func (m *Manager) PairWireless(addr, code string) error {
-	out, err := m.runner.Run("", "pair", addr, code)
-	s := strings.ToLower(out)
-	if strings.Contains(s, "successfully paired") {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("%s (%w)", strings.TrimSpace(out), err)
-	}
-	return fmt.Errorf("%s", strings.TrimSpace(out))
-}
-
 func (m *Manager) IsPackageInstalled() bool {
 	out, err := m.Run("shell", "pm", "list", "packages", PackageName)
 	if err != nil {
@@ -227,23 +194,12 @@ func (m *Manager) InstallApk(customPath string) error {
 	return nil
 }
 
-// BuildApk is deprecated; release APKs are downloaded directly from GitHub releases.
-func (m *Manager) BuildApk() error {
-	return errors.New("ghid build is deprecated; release APKs are downloaded directly from GitHub releases")
-}
-
 func (m *Manager) GetBluetoothState() bool {
 	out, err := m.Run("shell", "settings", "get", "global", "bluetooth_on")
 	if err != nil {
 		return false
 	}
 	return strings.TrimSpace(out) == "1"
-}
-
-func (m *Manager) EnableBluetooth() error {
-	_, err := m.Run("shell", "cmd", "bluetooth_manager", "enable")
-	time.Sleep(1 * time.Second)
-	return err
 }
 
 func (m *Manager) GetDeviceModel() string {
@@ -359,35 +315,6 @@ func (m *Manager) StopGateway() error {
 	return err
 }
 
-// ReloadAndReconnect makes sure freshly pushed combos and payloads take effect
-// in the running service, then makes sure the gateway is up and the HID link is
-// connected.
-//
-// It deliberately never force-stops the app. A force-stop tears down the
-// Bluetooth link and, when a sync lands while a broadcast is in flight, leaves
-// that delivery unfinished so later commands sit in Android's deferred queue.
-// `cmd=reload` re-reads the pushed files in place instead, so the link survives
-// a `combo save` or `payload set`.
-func (m *Manager) ReloadAndReconnect() error {
-	// Best effort: the reload broadcast itself cold-starts the app when it is
-	// not running, and a start failure must not fail an otherwise good push.
-	_, _ = m.Run(append(broadcastArgs(ActionCmd), "--es", "cmd", "reload")...)
-	_, _ = m.Run("shell", "am", "start-foreground-service", "-n", ServiceName)
-	for attempt := 0; attempt < 4; attempt++ {
-		time.Sleep(1200 * time.Millisecond)
-		status := m.GetStatus()
-		if status.Registered && status.Connected {
-			return nil
-		}
-		// The HID proxy needs a moment after a cold start, so the first connect
-		// is routinely dropped. Retry until the link is up.
-		if _, err := m.Run(append(broadcastArgs(ActionCmd), "--es", "cmd", "connect")...); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (m *Manager) GetStatus() GatewayStatus {
 	fallback := GatewayStatus{
 		Registered: false,
@@ -441,61 +368,19 @@ func (m *Manager) SendLock() error {
 	return err
 }
 
-// SendCombo executes a sequence of key chords, mouse actions, and typed strings.
-func (m *Manager) SendCombo(sequence string) error {
-	return m.SendComboWithResolver(sequence, nil)
-}
-
 // shellQuote makes one argument survive `adb shell`'s space-joined command
 // line, so sequences with spaces, quotes, or shell metacharacters arrive intact.
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
-// SendComboWithResolver resolves payload references on the host and sends the
-// whole sequence as one broadcast. The phone parses the DSL and executes it as
-// a single FIFO job, so two macros can never interleave their scancodes.
-func (m *Manager) SendComboWithResolver(sequence string, resolver hid.PayloadResolver) error {
-	steps, err := hid.ParseSequence(sequence)
-	if err != nil {
-		return err
-	}
-
-	payloads := make(map[string]string)
-	for _, step := range steps {
-		if step.Payload == "" {
-			continue
-		}
-		if resolver == nil {
-			return fmt.Errorf("payload {%s} requires a resolver", step.Payload)
-		}
-		val, isRaw, err := resolver(step.Payload)
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(val) == "" {
-			return fmt.Errorf("payload {%s} is empty", step.Payload)
-		}
-		cleanVal := strings.TrimSpace(val)
-		isExplicitRaw := strings.HasPrefix(strings.ToLower(cleanVal), "raw:")
-		if isRaw || isExplicitRaw {
-			rawHex := cleanVal
-			if isExplicitRaw {
-				rawHex = strings.TrimSpace(cleanVal[4:])
-			}
-			rawHex = strings.ReplaceAll(rawHex, " ", "")
-			if _, rawErr := hid.ValidateRaw(rawHex); rawErr != nil {
-				return fmt.Errorf("invalid raw hex in payload {%s}: %w", step.Payload, rawErr)
-			}
-			payloads[step.Payload] = "raw:" + rawHex
-		} else {
-			payloads[step.Payload] = cleanVal
-		}
-	}
-
+// SendCombo sends a saved combo name or an ad-hoc sequence as one broadcast.
+// The phone resolves saved names and payloads (including secure values) and
+// executes the batch as one FIFO job. Overrides are ephemeral and never saved.
+func (m *Manager) SendCombo(keys string, payloads map[string]string) error {
 	args := append(broadcastArgs(ActionCmd),
 		"--es", "cmd", "combo",
-		"--es", "keys", shellQuote(sequence),
+		"--es", "keys", shellQuote(keys),
 	)
 	if len(payloads) > 0 {
 		data, err := json.Marshal(payloads)
@@ -506,8 +391,109 @@ func (m *Manager) SendComboWithResolver(sequence string, resolver hid.PayloadRes
 		// remote shell without relying on platform-specific escaping.
 		args = append(args, "--es", "payloads_b64", base64.StdEncoding.EncodeToString(data))
 	}
-	_, err = m.Run(args...)
+	_, err := m.Run(args...)
 	return err
+}
+
+// ComboSaveRequest describes a phone-side library upsert.
+// Set flags gate optional extras so the phone preserves existing values.
+type ComboSaveRequest struct {
+	Name           string
+	Sequence       string
+	OS             string
+	SetOS          bool
+	Emoji          string
+	SetEmoji       bool
+	Description    string
+	SetDescription bool
+	Favorite       bool
+	SetFavorite    bool
+}
+
+// SendComboSave writes a named combo into the Android app library.
+func (m *Manager) SendComboSave(req ComboSaveRequest) error {
+	args := append(broadcastArgs(ActionCmd),
+		"--es", "cmd", "combo_save",
+		"--es", "name", shellQuote(req.Name),
+		"--es", "sequence", shellQuote(req.Sequence),
+	)
+	if req.SetOS && req.OS != "" {
+		args = append(args, "--es", "os", req.OS)
+	}
+	if req.SetEmoji {
+		args = append(args, "--es", "emoji", shellQuote(req.Emoji))
+	}
+	if req.SetDescription {
+		args = append(args, "--es", "description", shellQuote(req.Description))
+	}
+	if req.SetFavorite {
+		args = append(args, "--ez", "favorite", strconv.FormatBool(req.Favorite))
+	}
+	_, err := m.Run(args...)
+	return err
+}
+
+// SendComboFavorite sets a combo favorite flag in the Android app library.
+func (m *Manager) SendComboFavorite(name string, favorite bool) error {
+	args := append(broadcastArgs(ActionCmd),
+		"--es", "cmd", "combo_fav",
+		"--es", "name", shellQuote(name),
+		"--ez", "favorite", strconv.FormatBool(favorite),
+	)
+	_, err := m.Run(args...)
+	return err
+}
+
+// SendComboDelete removes a combo from the Android app library.
+func (m *Manager) SendComboDelete(name string) error {
+	return m.sendNamedLibraryOp("combo_delete", name)
+}
+
+// SendPayloadDelete removes a payload from the Android app library.
+func (m *Manager) SendPayloadDelete(name string) error {
+	return m.sendNamedLibraryOp("payload_delete", name)
+}
+
+func (m *Manager) sendNamedLibraryOp(cmd, name string) error {
+	args := append(broadcastArgs(ActionCmd),
+		"--es", "cmd", cmd,
+		"--es", "name", shellQuote(name),
+	)
+	_, err := m.Run(args...)
+	return err
+}
+
+// SendPayloadSave writes a payload into the Android app library. The value is
+// base64-encoded so secret text never needs shell escaping on the wire.
+func (m *Manager) SendPayloadSave(name, valueB64, payloadType string, secure bool) error {
+	args := append(broadcastArgs(ActionCmd),
+		"--es", "cmd", "payload_save",
+		"--es", "name", shellQuote(name),
+		"--es", "type", payloadType,
+		"--es", "value_b64", valueB64,
+	)
+	if secure {
+		args = append(args, "--ez", "secure", "true")
+	}
+	_, err := m.Run(args...)
+	return err
+}
+
+// ReadLibraryMirror reads the scrubbed library snapshot the Android app keeps
+// for the CLI cache. It never contains secure payload values.
+func (m *Manager) ReadLibraryMirror() ([]byte, []byte, error) {
+	// Ask the app to flush its app-private library into the scrubbed mirror
+	// first; the receiver handles this synchronously before returning.
+	_, _ = m.Run(append(broadcastArgs(ActionCmd), "--es", "cmd", "state_export")...)
+	combosRaw, err := m.Run("shell", "cat", AppCombosFileRemote)
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(combosRaw), "[") {
+		return nil, nil, errors.New("android library mirror missing; update and start the GhostHID app (ghid setup)")
+	}
+	payloadsRaw, err := m.Run("shell", "cat", AppPayloadsFileRemote)
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(payloadsRaw), "[") {
+		return nil, nil, errors.New("android payloads mirror missing; update and start the GhostHID app (ghid setup)")
+	}
+	return []byte(strings.TrimSpace(combosRaw)), []byte(strings.TrimSpace(payloadsRaw)), nil
 }
 
 // SendClick dispatches a mouse click at the resting cursor position.
@@ -568,10 +554,6 @@ func (m *Manager) TypeText(text string) error {
 	return err
 }
 
-func (m *Manager) SendRaw(hexReport string) error {
-	return m.SendRawWithHold(hexReport, 0)
-}
-
 func (m *Manager) SendRawWithHold(hexReport string, hold time.Duration) error {
 	cleanHex := strings.ReplaceAll(hexReport, " ", "")
 	if _, err := hid.ValidateRaw(cleanHex); err != nil {
@@ -585,18 +567,9 @@ func (m *Manager) SendRawWithHold(hexReport string, hold time.Duration) error {
 	return err
 }
 
-func (m *Manager) SendInstantSleep() error {
+func (m *Manager) SendSleepSequence() error {
 	_, err := m.Run(append(broadcastArgs(ActionCmd), "--es", "cmd", "sleep")...)
 	return err
-}
-
-func (m *Manager) SendMediaKey(key string) error {
-	_, err := m.Run(append(broadcastArgs(ActionCmd), "--es", "cmd", "media", "--es", "key", key)...)
-	return err
-}
-
-func (m *Manager) SendSleepSequence() error {
-	return m.SendInstantSleep()
 }
 
 func (m *Manager) GetLogs(lines int) (string, error) {
@@ -623,51 +596,4 @@ func (m *Manager) GetFileLog() (string, error) {
 		return "Remote gateway.log empty or missing.", nil
 	}
 	return strings.TrimSpace(out), nil
-}
-
-func (m *Manager) ExecuteLogin(user, pass string, delays map[string]float64, stepCb func(int, string)) error {
-	getDelay := func(key string, def float64) time.Duration {
-		if v, ok := delays[key]; ok && v > 0 {
-			return time.Duration(v * float64(time.Second))
-		}
-		return time.Duration(def * float64(time.Second))
-	}
-
-	if stepCb != nil {
-		stepCb(1, "Waking lock screen (Ctrl + Alt + Delete)...")
-	}
-	_ = m.SendCombo("{ctrl+alt+del}")
-	time.Sleep(getDelay("wake", 1.0))
-
-	if stepCb != nil {
-		stepCb(2, "Dismissing lock overlay (Escape)...")
-	}
-	_ = m.SendCombo("{esc}")
-	time.Sleep(getDelay("overlay", 1.0))
-
-	if stepCb != nil {
-		stepCb(3, fmt.Sprintf("Typing username (%d chars)...", len(user)))
-	}
-	_ = m.TypeText(user)
-	time.Sleep(getDelay("user", 1.2))
-
-	if stepCb != nil {
-		stepCb(4, "Navigating to password field (Tab)...")
-	}
-	_ = m.SendCombo("{tab}")
-	time.Sleep(getDelay("tab", 0.8))
-
-	if stepCb != nil {
-		stepCb(5, fmt.Sprintf("Injecting password (%d chars)...", len(pass)))
-	}
-	_ = m.TypeText(pass)
-	time.Sleep(getDelay("pass", 1.2))
-
-	if stepCb != nil {
-		stepCb(6, "Submitting authentication credentials (Enter)...")
-	}
-	_ = m.SendCombo("{enter}")
-	time.Sleep(getDelay("submit", 1.0))
-
-	return nil
 }

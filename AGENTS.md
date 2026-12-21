@@ -16,18 +16,20 @@ Status: alpha. Big refactors welcome. **No tests (unit or integration) — this 
 | Path | Job |
 |---|---|
 | `cmd/ghid` | binary entry |
-| `internal/cli` | arg parsing, commands, JSON output, TUI launch |
+| `internal/cli` | command registry (`schema.go`), handlers (`commands.go`), envelopes, exit codes, idempotency |
+| `internal/library` | combo/payload models shared with the phone mirror, validation, OS helpers |
+| `internal/cache` | read-only mirror cache at `~/.config/ghid/cache` |
 | `internal/gateway` | `Controller` interface, validation, ADB calls |
-| `internal/adb` | adb transport, broadcasts |
+| `internal/adb` | adb transport, broadcasts, library mirror read |
 | `internal/hid` | key tokens, combo/mouse/text parsers, step descriptions |
-| `internal/combos` | combo library at `~/.config/ghid/combos.json` |
-| `internal/tui` | bubbletea dashboard + Combo Studio |
-| `internal/config`, `vault`, `keychain` | config, credential storage |
+| `internal/tui` | cached-list dashboard (run / quick / new combo & payload forms / refresh / target switch / quit) |
+| `internal/config` | host device config (`~/.config/ghid/config.json`) |
 | `../ghost-hid` | Companion Android app: Compose UI + `service/HidService` + `service/HidCommandReceiver` |
 | `../ghost-hid/build.sh` | Gradle release build (`:app:assembleRelease` → `build/ghost-hid.apk`) |
 | `docs/` | architecture, flows, protocol, agent integration, ADRs, prompts (`docs/prompts/`) |
 
 Layer rule: `cli → gateway → adb → broadcast → Kotlin`. No direct `adb` calls from CLI/TUI. No business logic in `cmd/ghid`.
+SSOT rule: the Android app owns saved combos and payloads in app-private storage (`filesDir`); secure values live only in Android Keystore. The CLI keeps only a read-only mirror cache and never pushes cache back. Library commands: `combo_save`, `combo_fav`, `combo_delete`, `payload_save`, `payload_delete`, `state_export`.
 
 ## Core commands
 
@@ -79,69 +81,60 @@ ghid install-apk
 If HID descriptor, report IDs, subclass, or mouse support changed:
 **unpair GhostHID on Windows, then pair again.** Old pairing caches old descriptor. Kotlin-only or UI changes need install + restart, not re-pair.
 
-## TUI Layout & Studio Navigation
+## TUI
 
-- **Main Menu Item Order**:
-  1. Favorite Combos (pinned dynamic items)
-  2. `quick` (keystroke / raw injection)
-  3. `payloads` (Payload Studio)
-  4. `combo` (Combo Studio)
-  5. `devices` (Registered Bluetooth targets)
-  6. `reconnect` (Bluetooth link reset)
-  7. `doctor` (Hardware & health diagnostics)
-  8. `exit` (Terminate)
-- **Unified Studio Keybindings** (Payload Studio & Combo Studio):
-  - `Enter` / `s`: Send sequence / payload (prompts on-the-go modal for secure tokens)
-  - `e`: Edit selected entry
-  - `n` / `a`: Create new entry
-  - `d` / `x`: Delete entry
-  - `↑` / `k`, `↓` / `j`: Navigate
-  - `Esc` / `q`: Return to dashboard
-- **Secure Payload Prompt Window**:
-  - Combos or payloads with secure tokens (`Secure: true` or named `password`) trigger an interactive on-the-go prompt modal with password masking `•`. Values are saved securely to Keychain/Store on the fly and dispatched.
+With no arguments on a TTY, `ghid` opens a cached-library dashboard:
+- Enter: run the selected saved combo on the phone, or send the selected `{PAYLOAD}` in the Payloads view
+- `n`: open a create/update form for the current view (combo: name, sequence, OS; payload: name, value, type, Keystore toggle)
+- `Tab` / `p`: switch between Combos and Payloads views
+- `t`: switch to the next registered target and connect
+- `q`: quick send (sequence DSL with cached payload autocomplete on `{` and Tab)
+- `r`: refresh the cache from the Android app mirror
+- `ctrl+c`: quit
 
-## Agent JSON contract
+Form: Enter saves to the phone, Tab/Shift+Tab moves fields, left/right changes options, Esc cancels. Secure payload values are masked in the form and never echoed or cached.
 
-`--json` = non-interactive. No prompts, no ANSI, JSON on stdout, diagnostics on stderr.
+## Agent JSON contract (schema 2.0.0)
 
-- Exit `0` success, `1` error. `status` exits `1` while the HID link is disconnected (JSON body is still emitted).
-- `setup [--json]` = automated phone environment setup & report.
-- `payload check [name] [--json]` = inspect and validate payload tokens, types, raw hex formatting, and keychain secrets without sending.
-- Combo errors: `{"status":"error","error":"..."}` on stdout + exit 1. Payload errors use the same shape.
-- `combo schema --json` / `combo keys --json` = grammar + every valid token. Agents discover, no hard-code.
-- `combo validate <keys> [--os ...] --json` = parse + resolve payload refs without send/save.
-- `combo save` = upsert, returns `updated: true|false` and `synced: true|false`; refuses unresolved payload refs unless `--allow-unresolved`.
-- `combo show <name> --json` = read one saved combo + payload resolution.
-- `combo send <name> --dry-run --json` = resolved HID steps, nothing dispatched.
-- `combo delete --json` = no confirmation.
-- `payload get --json` = `source`/`present`/`has_value`; a missing Keychain item exits 1.
-- Secure payload values are device-only and never cross the link: push sends their entries with `Value` scrubbed (ADR-009) and counts them as `payloads_skipped_secure`; `status` carries `secure_payloads: "device_only"`.
-- `status --json` splits `gateway` (ADB) from `hid_link`; gate sends on `can_send`.
-- `click [button] [--double] [--count <n>] --json` = in-place click at resting cursor position (`button`: `left|right|middle|double`). Coordinates or cursor movement (`move x, y` / `dx, dy`) are strictly NOT supported; coordinate attempts return `COORDINATES_NOT_SUPPORTED` JSON error with exit 1.
+The CLI is an agent-native executor/interface. Discover the contract at runtime:
+`ghid schema --format json`, `ghid schema <command> --format json`, `ghid schema grammar --format json`.
+
+Progressive help: `ghid help` (top level), `ghid help <resource>` (`combos`, `payloads`, `devices`; lists each action, args, flags, tier, dry-run and idempotency from the registry), `ghid help <action>` or `<action> --help`, then `ghid schema <action>` for typed JSON.
+
+- Output: JSON whenever stdout is not a TTY; human output on a TTY. Override with `--json`, `--format json|table`, `GHID_FORMAT`.
+- Envelope: `{ok:true,data,meta:{schema_version,cli_version,request_id,latency_ms}}` or `{ok:false,error:{code,message,retryable,...},meta}`.
+- Exit codes: `0` ok, `1` runtime/not found/state, `2` transport (ADB/device), `3` validation/usage/confirmation. `status` exits 1 while the HID link is disconnected and puts the snapshot in `error.context`.
+- `--dry-run` on mutating/execution commands resolves steps from cache and dispatches nothing. Secure payloads preview as `•••••••• (device only)`; refs missing from cache show `resolved_on_phone`.
+- Destructive commands need `--yes` in JSON/non-TTY mode; otherwise `confirmation_required` (exit 3). On a TTY they prompt.
+- `--idempotency-key` on mutating commands replays the successful response for 10 minutes; different args with the same key return `idempotency_key_reuse`.
+- Secure payload rules: `payloads list` omits values (`value_location: "android_keystore"`); `payloads show` on a secure payload fails with `secure_payload_device_only`; `payloads set --secure` takes the value from arg, `--stdin`, or `GHID_PAYLOAD_VALUE` and never echoes it.
+- `click` operates at the resting cursor position; coordinate attempts return `coordinates_not_supported` (exit 3).
+- `sync` refreshes cache from the Android mirror only.
 
 ```bash
-ghid combo schema --json
-ghid combo validate '{win+s}{700ms}rustdesk{400ms}{enter}' --json
-ghid combo save "Open RustDesk" '{win+s}{700ms}rustdesk{400ms}{enter}' --json
-ghid combo list --json
-ghid combo send "Open RustDesk" --json
-ghid combo delete "Open RustDesk" --json
+ghid help combos
+ghid schema --format json
+ghid exec '{win+s}{700ms}rustdesk{400ms}{enter}' --dry-run --format json
+ghid save "Open RustDesk" '{win+s}{700ms}rustdesk{400ms}{enter}' --format json
+ghid combos list --format json
+ghid run "Open RustDesk" --format json
+ghid payloads set password --secure --stdin --format json
+ghid combos delete "Open RustDesk" --yes --format json
 ```
 
 Combo grammar: unified bracket sequence DSL `{chord}`, `{delay}`, `literal text`, `{PAYLOAD}`.
-Delays: `{100ms}`, `{1s}`, `{0.5s}`.
-Parameterized duration: `{TOKEN:duration}` (e.g. `{WIN_SLEEP:3s}`, `{VolumeUp:1.5s}`, `{Backspace:800ms}`, `{mod+s:500ms}`). Omitted duration defaults to safe momentary 40-60ms tap.
-Cross-platform modifiers: `mod` (resolves to `cmd` on macOS, `win` on Windows/Linux), `ctrl`, `alt`/`opt`, `shift`.
+Delays: `{100ms}`, `{1s}`, `{0.5s}`. Parameterized duration: `{TOKEN:duration}` (e.g. `{WIN_SLEEP:3s}`, `{VolumeUp:1.5s}`, `{mod+s:500ms}`).
+Cross-platform modifiers: `mod` (cmd on macOS, win on Windows/Linux), `ctrl`, `alt`/`opt`, `shift`.
 Payload references: `{NAME}` (e.g. `{PASSWORD}`, `{WIN_SLEEP}`, `{PLAY_PAUSE}`).
 
 ## Engineering rules
 
 - **No tests, unit or integration.** Do not write `_test.go`, `src/test`, `src/androidTest`, mocks/fakes for tests, or test dependencies. Verify behavior by building and running the real thing (CLI, JSON output, ADB device).
-- One source of truth per concept. Tokens in `hid`, storage in `combos`, transport in `adb`.
+- One source of truth per concept. Tokens in `hid`, command registry in `cli/schema.go`, saved library in the Android app, cache in `cache`, transport in `adb`.
 - Prefer pure parsers/validators. Side effects at edges.
 - Keep `gateway.Controller` small. Add method only when CLI truly needs it.
-- New command → update `printHelp`, `man/ghid.1`, `README.md`, and `docs/agent-integration.md` if JSON shape changes.
-- Preserve one-shot `ghid combo "win+d"`.
+- New command → add to the registry in `internal/cli/schema.go` (drives parsing, help, schema); update `man/ghid.1`, `README.md`, and `docs/agent-integration.md` if the JSON shape changes.
+- Preserve one-shot `ghid exec "{win+d}"`.
 - Commit style: `feat:`, `fix:`, `refactor:`, `docs:`.
 - Alpha means large refactors OK. Do not leave half-migrated layers, dead code, or duplicate parsers.
 - **Android APK deployment & testing rule**: Android Package Manager (`adb install -r`) preserves existing processes in memory. Whenever deploying an APK, ALWAYS run `adb shell am force-stop com.sj010.ghid` before starting the app or testing via ADB/CLI so that newly compiled bytecode is executed rather than stale code in memory.
@@ -156,12 +149,12 @@ Payload references: `{NAME}` (e.g. `{PASSWORD}`, `{WIN_SLEEP}`, `{PLAY_PAUSE}`).
 
 ## Gotchas
 
-- Flags stripped globally (`--json`, `-s`). Text containing those tokens can break.
+- Global flags (`--json`, `--format`, `--serial`/`-s`, `--idempotency-key`) are stripped anywhere in argv; text containing those exact tokens can break.
 - Combo timestamps stored UTC. Local clock may show behind.
 - `ghost-hid/build.sh` runs Gradle `:app:assembleRelease` and copies the release APK to `ghost-hid/build/ghost-hid.apk`. `ghid install-apk` resolves it and deploys release builds only (never debug).
-- TUI is one bubbletea app. `esc` returns to dashboard, `ctrl+c` exits.
+- TUI is a cached-library dashboard with inline save forms. `ctrl+c` exits.
 - Mouse needs report ID `2`; keyboard report ID `1`. Wrong descriptor = no mouse.
-- `ghid combo` bare is interactive only on a TTY. Non-TTY falls back to list.
+- `ghid combos` bare lists (`combos list`); `ghid` bare opens the TUI on a TTY only.
 
 ## Done checklist
 
