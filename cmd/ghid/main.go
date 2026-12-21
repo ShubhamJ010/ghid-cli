@@ -6,7 +6,7 @@ import (
 	"github.com/ShubhamJ010/ghid-cli/internal/cli"
 )
 
-const Version = "0.1.0"
+const Version = "0.3.0"
 
 func main() {
 	app := cli.NewApp(Version)

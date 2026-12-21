@@ -9,15 +9,7 @@ import (
 	"github.com/ShubhamJ010/ghid-cli/internal/adb"
 	"github.com/ShubhamJ010/ghid-cli/internal/config"
 	"github.com/ShubhamJ010/ghid-cli/internal/hid"
-	"github.com/ShubhamJ010/ghid-cli/internal/vault"
 )
-
-// LoginRequest holds parameters for the multi-step automated unlock sequence.
-type LoginRequest struct {
-	Username string
-	Password string
-	Delays   config.Delays
-}
 
 // DoctorCheck represents an individual component health check.
 type DoctorCheck struct {
@@ -43,16 +35,13 @@ type DoctorReport struct {
 	TargetAddress     string               `json:"target_address"`
 	SelectedDevice    *config.TargetDevice `json:"selected_device,omitempty"`
 	RegisteredDevices int                  `json:"registered_devices"`
-	KeychainAvailable bool                 `json:"keychain_available"`
-	CachedUser        string               `json:"cached_user"`
-	HasCachedPassword bool                 `json:"has_cached_password"`
 	Checks            []DoctorCheck        `json:"checks,omitempty"`
 }
 
-// Controller defines the deep module interface for all GhostHID gateway operations.
+// Controller defines the deep module interface for GhostHID gateway operations.
 type Controller interface {
 	Status() (adb.GatewayStatus, error)
-	Doctor(version string, cfg config.Config, vlt vault.Vault) (DoctorReport, error)
+	Doctor(version string, cfg config.Config) (DoctorReport, error)
 	EnsureDevice() (*adb.Device, error)
 	Connect(targetAddr string) error
 	Disconnect() error
@@ -63,16 +52,18 @@ type Controller interface {
 	Lock() error
 	SleepSequence() error
 	Type(text string) error
-	Combo(keys string) error
-	ComboWithResolver(keys string, resolver hid.PayloadResolver) error
+	Combo(keys string, payloads map[string]string) error
 	Click(button string, count int) error
 	Mouse(action string) error
-	Raw(hexReport string) error
 	RawWithHold(hexReport string, hold time.Duration) error
-	Login(req LoginRequest, progress func(step int, desc string)) error
+	SaveCombo(req adb.ComboSaveRequest) error
+	SetFavorite(name string, favorite bool) error
+	DeleteCombo(name string) error
+	SavePayload(name, valueB64, payloadType string, secure bool) error
+	DeletePayload(name string) error
+	LibraryMirror() ([]byte, []byte, error)
 	GetLogs(lines int) (string, error)
 	GetFileLog() (string, error)
-	BuildApk() error
 	InstallApk(path string) error
 	SetupDevice(targetAddr string) (*adb.SetupReport, error)
 	GetBondedDevices() ([]adb.BondedDevice, error)
@@ -84,7 +75,6 @@ type Gateway struct {
 	mgr *adb.Manager
 }
 
-// New creates a new Gateway controller using the provided adb.Manager.
 func New(mgr *adb.Manager) *Gateway {
 	return &Gateway{mgr: mgr}
 }
@@ -172,19 +162,17 @@ func (g *Gateway) Type(text string) error {
 	return g.mgr.TypeText(text)
 }
 
-func (g *Gateway) Combo(keys string) error {
-	return g.ComboWithResolver(keys, nil)
-}
-
-func (g *Gateway) ComboWithResolver(keys string, resolver hid.PayloadResolver) error {
+func (g *Gateway) Combo(keys string, payloads map[string]string) error {
 	if g.mgr == nil {
 		return errors.New("adb manager not initialized")
 	}
-	// Validate sequence using the domain HID parser
 	if _, err := hid.ParseSequence(keys); err != nil {
-		return fmt.Errorf("invalid combo sequence: %w", err)
+		// A saved combo name is not a DSL sequence; let the phone resolve it.
+		if strings.ContainsAny(keys, "{}") {
+			return fmt.Errorf("invalid combo sequence: %w", err)
+		}
 	}
-	return g.mgr.SendComboWithResolver(keys, resolver)
+	return g.mgr.SendCombo(keys, payloads)
 }
 
 func (g *Gateway) Click(button string, count int) error {
@@ -201,10 +189,6 @@ func (g *Gateway) Mouse(action string) error {
 	return g.mgr.SendMouse(action)
 }
 
-func (g *Gateway) Raw(hexReport string) error {
-	return g.RawWithHold(hexReport, 0)
-}
-
 func (g *Gateway) RawWithHold(hexReport string, hold time.Duration) error {
 	if g.mgr == nil {
 		return errors.New("adb manager not initialized")
@@ -215,24 +199,46 @@ func (g *Gateway) RawWithHold(hexReport string, hold time.Duration) error {
 	return g.mgr.SendRawWithHold(hexReport, hold)
 }
 
-func (g *Gateway) Login(req LoginRequest, progress func(step int, desc string)) error {
+func (g *Gateway) SaveCombo(req adb.ComboSaveRequest) error {
 	if g.mgr == nil {
 		return errors.New("adb manager not initialized")
 	}
-	if req.Username == "" || req.Password == "" {
-		return errors.New("username and password cannot be empty")
-	}
+	return g.mgr.SendComboSave(req)
+}
 
-	delays := map[string]float64{
-		"wake":    req.Delays.Wake,
-		"overlay": req.Delays.Overlay,
-		"user":    req.Delays.User,
-		"tab":     req.Delays.Tab,
-		"pass":    req.Delays.Pass,
-		"submit":  req.Delays.Submit,
+func (g *Gateway) SetFavorite(name string, favorite bool) error {
+	if g.mgr == nil {
+		return errors.New("adb manager not initialized")
 	}
+	return g.mgr.SendComboFavorite(name, favorite)
+}
 
-	return g.mgr.ExecuteLogin(req.Username, req.Password, delays, progress)
+func (g *Gateway) DeleteCombo(name string) error {
+	if g.mgr == nil {
+		return errors.New("adb manager not initialized")
+	}
+	return g.mgr.SendComboDelete(name)
+}
+
+func (g *Gateway) SavePayload(name, valueB64, payloadType string, secure bool) error {
+	if g.mgr == nil {
+		return errors.New("adb manager not initialized")
+	}
+	return g.mgr.SendPayloadSave(name, valueB64, payloadType, secure)
+}
+
+func (g *Gateway) DeletePayload(name string) error {
+	if g.mgr == nil {
+		return errors.New("adb manager not initialized")
+	}
+	return g.mgr.SendPayloadDelete(name)
+}
+
+func (g *Gateway) LibraryMirror() ([]byte, []byte, error) {
+	if g.mgr == nil {
+		return nil, nil, errors.New("adb manager not initialized")
+	}
+	return g.mgr.ReadLibraryMirror()
 }
 
 func (g *Gateway) GetLogs(lines int) (string, error) {
@@ -247,13 +253,6 @@ func (g *Gateway) GetFileLog() (string, error) {
 		return "", errors.New("adb manager not initialized")
 	}
 	return g.mgr.GetFileLog()
-}
-
-func (g *Gateway) BuildApk() error {
-	if g.mgr == nil {
-		return errors.New("adb manager not initialized")
-	}
-	return g.mgr.BuildApk()
 }
 
 func (g *Gateway) InstallApk(path string) error {
@@ -280,7 +279,7 @@ func (g *Gateway) GetBondedDevices() ([]adb.BondedDevice, error) {
 	return g.mgr.GetBondedBluetoothDevices()
 }
 
-func (g *Gateway) Doctor(version string, cfg config.Config, vlt vault.Vault) (DoctorReport, error) {
+func (g *Gateway) Doctor(version string, cfg config.Config) (DoctorReport, error) {
 	if g.mgr == nil {
 		return DoctorReport{}, errors.New("adb manager not initialized")
 	}
@@ -291,25 +290,9 @@ func (g *Gateway) Doctor(version string, cfg config.Config, vlt vault.Vault) (Do
 	status := g.mgr.GetStatus()
 	selDev := cfg.GetSelectedDevice()
 
-	keychainAvail := false
-	hasCachedPass := false
-	if vlt != nil {
-		keychainAvail = vlt.IsAvailable()
-		if cfg.DefaultUser != "" && keychainAvail {
-			if _, err := vlt.Get(cfg.DefaultUser); err == nil {
-				hasCachedPass = true
-			}
-		}
-	}
-
 	targetDesc := "None"
 	if selDev != nil {
 		targetDesc = fmt.Sprintf("%s [%s] (%s)", selDev.Name, selDev.Address, selDev.Platform)
-	}
-
-	userDesc := "None"
-	if cfg.DefaultUser != "" {
-		userDesc = cfg.DefaultUser
 	}
 
 	phoneName := g.mgr.GetDeviceName()
@@ -325,8 +308,6 @@ func (g *Gateway) Doctor(version string, cfg config.Config, vlt vault.Vault) (Do
 		{Name: "Bluetooth HID Profile (SDP)", Pass: status.Registered, Detail: "Registered"},
 		{Name: "Target Laptop Connection", Pass: status.Connected, Detail: fmt.Sprintf("%s [%s]", status.Target, status.Address)},
 		{Name: "Configured Active Target", Pass: selDev != nil, Detail: targetDesc},
-		{Name: "macOS Keychain Vault", Pass: keychainAvail, Detail: "Service 'ghost-hid'"},
-		{Name: "Cached Windows Credentials", Pass: hasCachedPass, Detail: userDesc},
 	}
 
 	return DoctorReport{
@@ -345,9 +326,6 @@ func (g *Gateway) Doctor(version string, cfg config.Config, vlt vault.Vault) (Do
 		TargetAddress:     status.Address,
 		SelectedDevice:    selDev,
 		RegisteredDevices: len(cfg.Devices),
-		KeychainAvailable: keychainAvail,
-		CachedUser:        strings.TrimSpace(cfg.DefaultUser),
-		HasCachedPassword: hasCachedPass,
 		Checks:            checks,
 	}, nil
 }

@@ -1,486 +1,144 @@
-.TH GHID 1 "2026-10-22" "GhostHID 0.1.0" "User Commands"
+.TH GHID 1 "2026-12-21" "GhostHID 0.3.0" "User Commands"
 .SH NAME
-ghid \- Android Bluetooth HID Keyboard & Mouse Controller and Automation Gateway
+ghid \- agent-native executor and interface for the GhostHID Android app
 .SH SYNOPSIS
 .B ghid
-[\fB\-\-json\fR] [\fB\-s\fR \fIserial\fR] [\fIcommand\fR] [\fIarguments...\fR]
+[\fB\-\-json\fR | \fB\-\-format json|table\fR] [\fB\-\-serial\fR|\fB\-s\fR \fIserial\fR]
+[\fB\-\-idempotency\-key\fR \fIkey\fR] \fIcommand\fR [\fIoptions\fR] [\fIargs\fR]
 .SH DESCRIPTION
 .B ghid
-is the command-line interface for the GhostHID platform. It converts
-a rooted or standard Android phone connected via USB or Wireless ADB
-into a fully programmable Bluetooth HID (Human Interface
-Device) keyboard and mouse for a target Windows, macOS, or Linux
-computer.
+drives the GhostHID Android app over ADB (USB or Wi-Fi). The Android app is the
+only source of truth for saved combos and payloads. Secure payload values live
+only in Android Keystore on the phone. The CLI executes saved combos, runs
+ad-hoc sequences, and sends library edits to the app; it keeps only a read-only
+mirror cache at
+.I ~/.config/ghid/cache
+for offline reads and dry-runs.
 .PP
-Unlike software-based remote-control agents, GhostHID operates at the
-Bluetooth hardware host controller layer (Bluetooth HID Device Profile
-/ SDP). The target computer recognizes the phone as a physical,
-driverless peripheral keyboard.
-.PP
-When invoked without arguments in an interactive terminal,
-.B ghid
-launches an interactive console that monitors device status, connects
-to the target machine, and exposes actions for automated login, screen
-locking, system sleep, typing, and diagnostic health checks.
-.PP
-For AI agents and automated scripts, all commands can be invoked
-non-interactively and support the
+Output is JSON when stdout is not a terminal and human-readable on a TTY.
+Use
 .B \-\-json
-flag for structured, machine-readable output.
-
-.SH HARDWARE & BLUETOOTH BEHAVIOR NOTE
-.B Wake-on-Bluetooth limitation:
-When the target Windows laptop is in ACPI sleep (Modern Standby / S3),
-the host's Bluetooth controller is unpowered and cannot receive
-Bluetooth packets. The target laptop must be manually awakened
-(e.g. tapping the physical power button or a key on the laptop's
-built-in keyboard).
+or
+.B \-\-format json|table
+or
+.B GHID_FORMAT
+to override.
 .PP
-Once the laptop is awake, running
-.B ghid
-will automatically connect the phone's HID profile over Bluetooth
-L2CAP channels within 1\(en2 seconds.
-
-.SH INTERACTIVE WORKFLOW
-When launched interactively:
-.IP 1. 4
-.B ADB & Device Verification:
-Detects connected Android devices. If no device is detected, presents
-an interactive recovery menu offering to connect to configured
-Wireless ADB endpoints, scan for USB devices, or pair a new device
-using an Android pairing code.
-.IP 2. 4
-.B APK Validation:
-Checks if \fIcom.sj010.ghid\fR is installed on the device. If missing,
-prompts to install the built release APK or build it directly from
-source via \fIbuild.sh\fR.
-.IP 3. 4
-.B Bluetooth HID Gateway:
-Ensures the phone's Bluetooth radio is enabled, starts the foreground
-Android service, and negotiates SDP registration.
-.IP 4. 4
-.B Target Link:
-Connects to the paired target laptop Bluetooth address.
-.IP 5. 4
-.B Action Menu:
-Provides numbered actions:
-.RS 8
-.IP \(bu 2
-\fBlogin\fR: Authenticates with Windows using cached macOS Keychain credentials.
-.IP \(bu 2
-\fBlock\fR: Sends instant Win+L keystroke sequence.
-.IP \(bu 2
-\fBsleep\fR: Dispatches hardware ACPI sleep sequence (Report 3 \fI02\fR with automatic 60ms auto-release).
-.IP \(bu 2
-\fBtype\fR: Prompts for arbitrary text and injects it character-by-character.
-.IP \(bu 2
-\fBcombo\fR: Sends shortcuts (e.g. \fIctrl+alt+del\fR, \fIwin+d\fR, \fIalt+tab\fR).
-.IP \(bu 2
-\fBraw\fR: Transmits raw 8-byte HID reports.
-.IP \(bu 2
-\fBcreds\fR: Inspects or updates cached credentials in macOS Keychain.
-.IP \(bu 2
-\fBreconnect\fR: Re-establishes dropped Bluetooth connection.
-.IP \(bu 2
-\fBexit\fR: Disconnects target and terminates phone foreground service.
-.RE
-
-.SH COMMANDS
-.TP
-.B devices \fR[\fBlist\fR | \fBadd\fR | \fBselect\fR | \fBdelete\fR]
-Manage registered target Bluetooth devices (Windows PCs or Apple Macs).
-.RS
-.TP
-\fBlist\fR [\fB\-\-json\fR]
-List all registered devices with active indicator and platform badge.
-.TP
-\fBadd\fR \fB\-\-name\fR \fIname\fR \fB\-\-addr\fR \fImac\fR [\fB\-\-os\fR \fIwindows|macos\fR] [\fB\-\-select\fR]
-Register a new device into the config and optionally activate it immediately.
-.TP
-\fBselect\fR \fItarget\fR
-Switch the active target device by ID, name, or MAC address,
-and initiate connection.
-.TP
-\fBdelete\fR \fItarget\fR [\fB\-f\fR]
-Unregister a device from configuration and unpair Bluetooth bonding on phone.
-.RE
-.TP
-.B interactive \fR(alias: \fBi\fR)
-Launch interactive terminal user interface (default in a TTY).
-.TP
-.B status \fR[\fB\-\-json\fR]
-Display current Android gateway and Bluetooth connection status. The JSON form
-separates \fIgateway\fR (ADB reachability and serial) from \fIhid_link\fR
-(Bluetooth registration and target), derives \fIos\fR from the selected device
-when the phone has no fingerprint (\fIos_source\fR), and exposes \fIcan_send\fR
-plus \fIsecure_payloads: "device_only"\fR.
-Exits with 0 if connected to target, 1 otherwise.
-.TP
-.B start
-Start Android foreground service (\fIHidService\fR) and register
-SDP profile.
-.TP
-.B stop
-Disconnect Bluetooth and stop the Android foreground service.
-.TP
-.B restart
-Restart the Android foreground service.
-.TP
-.B connect \fR[\fIaddress\fR]
-Initiate Bluetooth HID connection to target laptop. If \fIaddress\fR is omitted,
-uses the saved address in configuration.
-.TP
-.B disconnect
-Disconnect active Bluetooth HID session.
-.TP
-.B unpair
-Remove Bluetooth pairing bond with target laptop from phone.
-.TP
-.B login \fR[\fB\-u\fR \fIusername\fR] [\fB\-p\fR \fIpassword\fR] [\fB\-\-save\fR] [\fB\-f\fR]
-Execute automated Windows login sequence:
-.RS
-1. Send Ctrl+Alt+Delete to wake lock screen
-.br
-2. Send Escape to clear lock screen overlay
-.br
-3. Type Username
-.br
-4. Send Tab key
-.br
-5. Type Password
-.br
-6. Send Enter key
-.RE
-If credentials are not provided via arguments,
-.B ghid
-checks the macOS Keychain for stored credentials. In interactive mode,
-it will prompt for missing values and offer to cache them.
-.TP
-.B lock
-Instantly send Windows lock shortcut (\fIWin + L\fR).
-.TP
-.B sleep \fR[\fB\-\-countdown\fR \fIsecs\fR] [\fB\-\-no-exit\fR]
-Dispatches native hardware ACPI sleep sequence (Report 3 \fI02\fR with automatic 60ms auto-release)
-triggering S3/Modern Standby at the kernel level.
-.TP
-.B type \fItext...\fR
-Type arbitrary string arguments through virtual keyboard.
-.TP
-.B click \fR[\fIleft\fR|\fIright\fR|\fImiddle\fR|\fIdouble\fR] [\fB\-b\fR, \fB\-\-button\fR \fIb\fR] [\fB\-d\fR, \fB\-\-double\fR] [\fB\-c\fR, \fB\-\-count\fR \fIn\fR] [\fB\-\-json\fR]
-Dispatch an in-place mouse click at the cursor's current resting position on the target screen.
-.PP
-.RS 4
-\fBArchitectural Note for AI Agents and Headless Automation:\fR
-GhostHID operates strictly as a hardware-layer Bluetooth Human Interface Device peripheral.
-It does \fBnot\fR possess host screen resolution, window bounds, display geometry, or absolute pointer coordinate awareness.
-\fBNo pointer coordinates or cursor movement\fR (\fImove x, y\fR / relative \fIdx, dy\fR) are supported.
-Clicks occur strictly wherever the host system's cursor currently happens to be resting on screen.
-To interact with specific UI elements, autonomous agents should leverage keyboard-driven navigation (such as Tab cycling, Windows/Cmd application launcher shortcuts, directional arrows, or accelerated hotkeys), or utilize host-side visual grounding to confirm resting cursor alignment prior to clicking.
-.PP
-Arguments & Options:
-.br
-\fBleft\fR (default) \- Primary mouse button click (HID usage bit 0, byte value 0x01).
-.br
-\fBright\fR \- Secondary mouse button / context menu click (HID usage bit 1, byte value 0x02).
-.br
-\fBmiddle\fR \- Middle mouse button / scroll wheel click (HID usage bit 2, byte value 0x04).
-.br
-\fBdouble\fR or \fB\-\-double\fR \- Dispatches a native double-click (two real press/release cycles separated by 90ms).
-.br
-\fB\-\-count\fR \fIn\fR \- Number of consecutive clicks to dispatch (e.g. \fI\-\-count 2\fR or \fI\-c 3\fR).
-.br
-\fB\-\-json\fR \- Emits structured JSON output with report ID, raw bytes, button mask, and contextual agent metadata.
-.RE
-.TP
-.B mouse \fR[\fIclick-left\fR|\fIclick-right\fR|\fIclick-middle\fR|\fIdouble-click\fR|\fIscroll-up\fR|\fIscroll-down\fR] [\fB\-\-json\fR]
-Direct top-level mouse gesture dispatcher. Supports clicks and vertical scroll increments without cursor translation.
-.TP
-.TP
-.B combo \fR[\fIkeys\fR | \fBlist\fR | \fBsave\fR | \fBsend\fR | \fBdelete\fR | \fBmouse\fR]
-With no arguments, opens the interactive Windows Combo Studio: saved combos
-are listed (or an empty-state card is shown), \fBEnter\fR sends the selected
-combo, \fBTab\fR focuses the SEND / NEW / DELETE buttons, \fBn\fR creates a
-named combo, and \fBDelete\fR removes one after a Y/N confirmation.
-.PP
-.RS 4
-\fBghid combo list\fR [\fB\-\-os\fR \fIwindows|macos|linux\fR] [\fB\-\-json\fR] \- list saved combos,
-optionally scoped to one target OS.
-.br
-\fBghid combo schema\fR [\fB\-\-json\fR] \- grammar and every accepted token.
-.br
-\fBghid combo keys\fR [\fB\-\-json\fR] \- dump every key, modifier, consumer key,
-macOS alias, mouse gesture and canonical alias. With a sequence argument it keeps
-the historical dispatch behavior and sends that sequence.
-.br
-\fBghid combo show\fR \fIname\fR [\fB\-\-json\fR] \- print a saved combo and
-classify its payload references as resolved, unresolved or empty.
-.br
-\fBghid combo validate\fR \fIkeys...\fR [\fB\-\-os\fR \fIwindows|macos|linux\fR]
-[\fB\-\-allow-unresolved\fR] [\fB\-\-json\fR] \- parse against the target grammar
-and resolve payload references without saving or sending; exits 1 when invalid.
-Without \fB\-\-os\fR it uses the saved combo's OS (when the argument is a combo
-name), then the selected target device platform, then Windows.
-.br
-\fBghid combo save\fR \fIname\fR \fIkeys...\fR
-[\fB\-\-os\fR \fIwindows|macos|linux\fR] [\fB\-\-emoji\fR \fIe\fR]
-[\fB\-\-desc\fR \fId\fR] [\fB\-\-fav\fR] [\fB\-\-allow-unresolved\fR]
-\- save a named combo tagged with its target OS (default \fIwindows\fR). Payload
-references must resolve locally; use \fB\-\-allow-unresolved\fR for secure
-payloads that exist only on the phone. An optional emoji becomes the combo icon:
-it overrides the OS logo in the Android app and replaces the OS badge in
-\fBcombo list\fR. The output states whether an attached phone was actually synced.
-.br
-\fBghid combo send\fR \fIname\fR [\fB\-\-dry-run\fR] \- send a saved combo, or
-resolve it into modifier bytes, HID usages, raw reports and delays without
-dispatching anything.
-.br
-\fBghid combo delete\fR \fIname\fR [\fB\-f\fR] \- delete with confirmation.
-.br
-\fBghid combo\fR \fIsequence\fR [\fB\-\-dry-run\fR] \- one-shot send (e.g. \fIwin+d\fR).
-.br
-\fBghid combo mouse\fR \fIgesture\fR \- \fIclick-left\fR, \fIclick-right\fR,
-\fIclick-middle\fR, \fIdouble-click\fR, \fIscroll-up\fR, \fIscroll-down\fR.
-.RE
-.PP
-Keyboard tokens cover standard keys across operating systems: \fIwin\fR, \fIcmd\fR,
-\fIcommand\fR, \fIctrl\fR, \fIalt\fR, \fIopt\fR, \fIoption\fR, \fIshift\fR,
-\fIa\fR\(en\fIz\fR, \fI0\fR\(en\fI9\fR, \fIf1\fR\(en\fIf24\fR,
-\fIenter\fR, \fIesc\fR, \fItab\fR, \fIspace\fR, \fIbackspace\fR, \fIdel\fR,
-\fIinsert\fR, navigation keys, \fIprintscreen\fR, \fIcapslock\fR,
-\fInumlock\fR, \fIscrolllock\fR, \fIpause\fR, \fImenu\fR and punctuation names
-such as \fIsemicolon\fR or \fIslash\fR. Sequences use unified bracket syntax
-where text outside braces is typed literally, chords use braces (e.g. \fI{mod+s}\fR),
-delays use milliseconds or seconds (e.g. \fI{500ms}\fR, \fI{1s}\fR), and dynamic payloads
-use identifiers (e.g. \fI{PASSWORD}\fR, \fI{WIN_SLEEP}\fR). Consumer media keys
-use \fI{VolumeUp}\fR, \fI{VolumeDown}\fR, \fI{Mute}\fR and \fI{playpause}\fR;
-\fIplay_pause\fR is a payload name, not a media alias. A bare modifier such as
-\fI{shift}\fR is a valid modifier-only step, and consumer keys cannot be combined
-with modifiers. Payload names are case-insensitive; uppercase is convention only.
-For example:
-\fIsamxn81@gmail.com{Tab}{PASSWORD}{Enter}{500ms}{mod+s}{100ms}{WIN_SLEEP}\fR.
-Momentary raw reports (Consumer Control Report 4 like \fIcd00\fR for Play/Pause, System Control Report 3 like \fI02\fR for Sleep) are automatically released with a zero report after 60ms. macOS modifier aliases (\fIcmd\fR, \fIopt\fR) are accepted for macOS targets and mapped to native GUI and Alt masks.
-.PP
-Each combo carries an OS tag: \fIwindows\fR, \fImacos\fR or \fIlinux\fR. The tag
-drives the OS logo and the \fI[win]\fR / \fI[mac]\fR / \fI[linux]\fR badge
-unless the combo has an emoji set with \fB\-\-emoji\fR, which then shows
-instead. The \fIwin\fR key token is the HID GUI modifier, so it acts as the
-Super key on Linux and Command on macOS. \fBghid status\fR reports the host OS
-detected passively by the Android app (\fIos\fR, \fIos_confidence\fR,
-\fIdetection_method\fR in \fB\-\-json\fR).
-.PP
-The combo library is stored in \fI~/.config/ghid/combos.json\fR. The mouse uses
-HID report ID 2, so re-pair the phone on Windows after updating the APK.
-.PP
-For automation, \fB\-\-json\fR makes every combo command non-interactive:
-errors are emitted as JSON on stdout with exit code 1, and \fBcombo delete\fR
-skips the confirmation prompt. Use \fBcombo schema \-\-json\fR to enumerate
-supported keys and gestures, then \fBcombo validate\fR before \fBcombo save\fR.
-.TP
-.B payload \fR{\fBlist\fR|\fBget\fR|\fBset\fR|\fBdelete\fR} [\fIname\fR] [\fIvalue\fR] [\fB\-\-secure\fR] [\fB\-\-type\fR \fItype|raw\fR] [\fB\-\-json\fR]
-Manage reusable payloads (credentials, strings, and raw HID reports).
-JSON reads share one shape: \fIname\fR, \fItype\fR, \fIsecure\fR, \fIsource\fR
-(\fIjson\fR or \fIkeychain\fR), \fIpresent\fR, \fIhas_value\fR and, for
-non-secure payloads only, \fIvalue\fR.
-.RS
-.IP \(bu 2
-\fBlist\fR: Enumerate all configured payloads with source and security.
-.IP \(bu 2
-\fBget\fR \fIname\fR: Retrieve payload value. A secure payload whose Keychain
-item is missing returns \fIpresent: false\fR and exits 1 instead of pretending
-the value is empty. Secure items live under service \fIghost-hid\fR and account
-\fIghid_payload_<lowercase-name>\fR.
-.IP \(bu 2
-\fBset\fR \fIname\fR \fIvalue\fR [\fB\-\-secure\fR] [\fB\-\-type\fR \fItype|raw\fR]: Store
-a payload. Flags may appear in any position; \fB\-\-type raw\fR and
-\fB\-\-type=raw\fR are equivalent, and unknown flags are errors. Secure payloads
-are saved exclusively in the local Keychain and never pushed over the wire. On a
-platform without a vault, secure writes are rejected rather than stored in
-plaintext.
-.IP \(bu 2
-\fBdelete\fR \fIname\fR: Remove a payload from local store and vault.
-.RE
-.TP
-.B sync \fR[\fB\-\-pull\fR | \fB\-\-push\fR] [\fB\-\-json\fR]
-Synchronize combos and payloads between host and Android device over ADB.
-Android is treated as the Single Source of Truth (SSOT).
-.RS
-.IP \(bu 2
-\fB(default)\fR: Pulls latest items from Android into local cache, pushes back merged additions (scrubbing secrets to protect Android Keystore), restarts the Android app, and restores Bluetooth connection.
-.IP \(bu 2
-\fB\-\-pull\fR: Only pulls remote items from Android. The phone wins name conflicts; local-only combos and non-secure payloads are preserved for the next push.
-.IP \(bu 2
-\fB\-\-push\fR: Pushes local entries to Android, restarts the app, and reconnects Bluetooth. Secure payload entries push with their value scrubbed (ADR\-009) and are counted as \fIpayloads_skipped_secure\fR; secret values never leave the Mac. A combination of `combo save`/`delete` also reports whether an attached phone was actually synced.
-.RE
-.TP
-.B quick \fB\-\-raw\fR \fIhex\fR
-Send a raw HID report. The target HID Report ID is automatically inferred
-from payload byte length: 1 byte (2 hex) for System Control (Report ID 3),
-2 bytes (4 hex) for Consumer Control (Report ID 4), 4 bytes (8 hex) for
-Mouse (Report ID 2), and 8 bytes (16 hex) for Keyboard (Report ID 1).
-.TP
-.B creds \fR{\fBstatus\fR|\fBset\fR|\fBclear\fR} [\fB\-u\fR \fIuser\fR] [\fB\-p\fR \fIpass\fR]
-Manage stored login credentials inside secure macOS Keychain
-(service: \fIghost-hid\fR).
-.TP
-.B doctor \fR[\fB\-\-json\fR]
-Run comprehensive diagnostic sweep checking ADB availability, device
-connection, package installation, phone Bluetooth state, SDP profile
-registration, target laptop connectivity, and macOS Keychain accessibility.
-.TP
-.B install-apk \fR[\fIapk\-path\fR]
-Install or update the GhostHID release APK onto the target Android
-device with \fBadb install \-r\fR. Without an argument it installs
-\fIbuild/ghost-hid.apk\fR, then
-\fIandroid/app/build/outputs/apk/release/app-release.apk\fR.
-.TP
-.B build
-Assemble the Android release APK from source (Gradle
-\fI:app:assembleRelease\fR via \fIbuild.sh\fR), publishing
-\fIbuild/ghost-hid.apk\fR.
-.TP
-.B logs \fR[\fB\-n\fR \fIlines\fR]
-Dump most recent log entries filtered for GhostHID from device \fIlogcat\fR.
-.TP
-.B tail
-Stream real-time GhostHID logs from phone.
-.TP
-.B filelog
-Display persistent event log written to
-\fI/sdcard/Android/data/com.sj010.ghid/files/gateway.log\fR on phone.
-.TP
-.B install-bin \fR[\fB\-\-dir\fR \fIpath\fR]
-Symlink \fBghid\fR into \fI~/.local/bin\fR and install man page into
-\fI~/.local/share/man/man1\fR.
-.TP
-.B uninstall-bin
-Remove installed binary symlink and man page.
-.TP
-.B man
-Display this manual page using system manual viewer.
-
-.SH OPTIONS
-.TP
-.B \-h\fR, \fB\-\-help\fR
-Show help message and exit.
-.TP
-.B \-v\fR, \fB\-\-version\fR
-Show program version and exit.
-.TP
-.B \-s \fIserial\fR, \fB\-\-serial \fIserial\fR
-Specify serial number or IP:PORT of Android device to target.
-.TP
-.B \-\-json
-Emit all output formatted as structured JSON for automation and
-AI agent parsing.
-
-.SH EXIT STATUS
+Run
+.B ghid schema
+for the full machine-readable contract and
+.B ghid schema grammar
+for the sequence DSL.
+.SH EXIT CODES
 .TP
 .B 0
-Success (or status is connected).
+Success.
 .TP
 .B 1
-General error, target disconnected, or diagnostic issue identified.
+Runtime error, state not ready, or not found.
 .TP
 .B 2
-ADB not found in system PATH or standard Android SDK directories.
-
-.SH FILES & ENVIRONMENT
+Transport error (ADB or Android device unavailable).
 .TP
-.I ~/.config/ghid/config.json
-Configuration file holding default target Bluetooth MAC address,
-wireless ADB IP, and timing parameters. Permissions are locked to 0600.
+.B 3
+Validation, usage, or confirmation required.
+.SH COMMANDS
 .TP
-.I ~/.local/bin/ghid
-Default installation symlink path.
+.B status
+Show ADB gateway, HID link, cache metadata and can_send. Exit 1 when the HID
+link is disconnected (JSON envelope still emitted).
 .TP
-.I ~/.local/share/man/man1/ghid.1
-Default installed manual page location.
+.B doctor
+Run ADB, APK, Bluetooth, profile, target and cache health checks.
 .TP
-.B ANDROID_SERIAL
-Environment variable specifying default Android device serial.
+.B schema [command|grammar]
+Print the CLI contract or DSL grammar as JSON.
 .TP
-.B ADB_PATH
-Environment variable pointing to custom \fIadb\fR binary location.
+.B run \fIname\fR [\fB\-\-set NAME=VALUE\fR] [\fB\-\-dry\-run\fR]
+Execute a saved combo on the phone. Payloads (including secure ones) resolve
+on the phone.
 .TP
-.B NO_COLOR
-When set, disables ANSI color output.
-
-.SH EXAMPLES
-.IP \(bu 2
-Start interactive session:
-.RS 6
-.B ghid
-.RE
-.IP \(bu 2
-Check gateway status in JSON format (AI agent mode):
-.RS 6
-.B ghid status --json
-.RE
-.IP \(bu 2
-Run comprehensive system health check:
-.RS 6
-.B ghid doctor --json
-.RE
-.IP \(bu 2
-Unlock Windows laptop using cached Keychain credentials:
-.RS 6
-.B ghid login
-.RE
-.IP \(bu 2
-Unlock Windows laptop specifying explicit username and password:
-.RS 6
-.B ghid login -u Administrator -p SecretPass123
-.RE
-.IP \(bu 2
-Lock Windows screen immediately:
-.RS 6
-.B ghid lock
-.RE
-.IP \(bu 2
-Put Windows laptop to sleep and cleanly exit gateway:
-.RS 6
-.B ghid sleep --countdown 5
-.RE
-.IP \(bu 2
-Type arbitrary text:
-.RS 6
-.B ghid type "Hello, Windows!"
-.RE
-.IP \(bu 2
-Send shortcut combination:
-.RS 6
-.B ghid combo "win+r"
-.RE
-.IP \(bu 2
-Send raw HID keyboard report:
-.RS 6
-.B ghid raw 08000f0000000000
-.RE
-.IP \(bu 2
-Store Windows credentials in macOS Keychain:
-.RS 6
-.B ghid creds set -u Administrator -p SecretPass123
-.RE
-.IP \(bu 2
-Install ghid executable symlink and man page:
-.RS 6
-.B ghid install-bin
-.RE
-
-.SH TROUBLESHOOTING & RECOVERY
+.B exec \fIsequence\fR [\fB\-\-os windows|macos|linux\fR] [\fB\-\-set NAME=VALUE\fR] [\fB\-\-dry\-run\fR]
+Execute an ad-hoc bracket sequence without saving it.
 .TP
-.B Target laptop asleep and will not connect:
-Wake-on-Bluetooth is not supported when target laptop is in low-power
-sleep states. Tap physical keyboard or power button on laptop,
-then run \fBghid\fR or select \fB[8] reconnect\fR.
+.B save \fIname\fR \fIsequence\fR [\fB\-\-os\fR] [\fB\-\-emoji\fR] [\fB\-\-desc\fR] [\fB\-\-fav\fR] [\fB\-\-dry\-run\fR]
+Create or update a named combo in the Android app library.
 .TP
-.B No device connected:
-Ensure phone is connected via USB with USB debugging enabled, or
-connected over Wi-Fi using \fBadb connect <ip>:<port>\fR.
+.B login [\fB\-\-dry\-run\fR]
+Run the saved Login combo on the phone. Credentials stay in Android Keystore.
 .TP
-.B APK missing:
-Run \fBghid build\fR followed by \fBghid install-apk\fR.
-
+.B lock | sleep [\fB\-\-dry\-run\fR]
+Send the lock shortcut or hardware sleep sequence.
+.TP
+.B combos list|show|fav|delete
+List saved combos from the cache (\fB\-\-offline\fR to skip refresh), show one
+with resolved steps, pin/unpin (\fBfav\fR, \fB\-\-off\fR), or delete
+(destructive, needs \fB\-\-yes\fR).
+.TP
+.B payloads list|show|set|delete
+List payload metadata, show a non-secure value, save (\fB\-\-secure\fR,
+\fB\-\-type\fR, \fB\-\-stdin\fR or GHID_PAYLOAD_VALUE, \fB\-\-clear\fR), or delete
+(destructive, needs \fB\-\-yes\fR). Secure values never leave the phone.
+.TP
+.B quick \fItext\fR [\fB\-\-raw\fR]
+Type printable ASCII text, or send a raw hex report with \fB\-\-raw\fR.
+.TP
+.B raw \fIhex\fR [\fB\-\-hold duration\fR]
+Send a raw HID report (2, 4, 8 or 16 hex chars); Report ID inferred by length.
+.TP
+.B click [left|right|middle|double] [\fB\-\-button\fR] [\fB\-\-double\fR] [\fB\-\-count n\fR]
+Click at the resting cursor position. Coordinates are not supported.
+.TP
+.B mouse \fIaction\fR
+Send a mouse gesture such as click-left or scroll-up.
+.TP
+.B connect [MAC] | disconnect | unpair
+Manage the Bluetooth HID link.
+.TP
+.B start | stop | restart
+Control the Android foreground service.
+.TP
+.B sync [\fB\-\-dry\-run\fR]
+Refresh the local cache from the Android app mirror (Android to cache only).
+\fB\-\-dry\-run\fR previews without contacting the phone.
+.TP
+.B devices list|scan|add|select|delete
+Manage target device config in ~/.config/ghid/config.json and list bonded
+devices from the phone.
+.TP
+.B logs [\fB\-\-lines n\fR] | filelog
+Show recent GhostHID logcat lines or the persistent gateway.log.
+.TP
+.B setup [MAC] | install-apk [path] | install-bin | uninstall-bin | man
+Set up the phone, install the APK, install/remove the local symlink and man
+page, or open this manual.
+.TP
+.B version
+Print CLI and schema versions (JSON envelope in machine mode).
+.TP
+.B help [command|resource]
+Print top-level help, resource-group help, or one command's help. Resource
+groups are \fBcombos\fR, \fBpayloads\fR, and \fBdevices\fR. Group help lists
+every action with usage, args, flags, tier, and dry-run/idempotency support from
+the command registry. Protocol details live in docs/protocol-spec.md section 5
+(library broadcasts and storage).
+.SH SAFETY
+Mutating commands accept \fB\-\-dry\-run\fR and \fB\-\-idempotency\-key\fR.
+Destructive commands need \fB\-\-yes\fR in JSON/non-TTY mode.
+Secure payload values are device-only and never cached or printed.
+The CLI keeps no local combo or payload store and never pushes cache back to
+the phone; the Android app is the only source of truth.
+.SH INTERACTIVE MODE
+With no arguments on a TTY, ghid opens a cached-library dashboard:
+Enter runs the selected saved combo, or sends {NAME} in the Payloads view.
+n opens a create/update form for the current view: combo name, sequence and OS,
+or payload name, value, type and Keystore toggle. Enter saves to the phone,
+Tab/Shift+Tab moves between fields, left/right changes options, Esc cancels.
+Secure payload values are masked and never printed.
+Tab or p switches between Combos and Payloads views.
+t switches target, q quick-sends a sequence (payload autocomplete inside {...}),
+r refreshes the cache, ctrl+c quits.
 .SH SEE ALSO
-.BR adb (1),
-.BR security (1)
+.BR adb (1)
+.PP
+Documentation: docs/README.md, docs/agent-integration.md, docs/decisions/ADR-016-android-ssot-agent-native-cli.md

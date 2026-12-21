@@ -329,3 +329,41 @@ Example content:
 [2026-10-23 01:15:25.410] >>> Executing sequence (win+l)
 [2026-10-23 01:15:25.480] >>> Sequence finished.
 ```
+
+---
+
+## 5. Android Library SSOT and CLI Cache (App 0.3.0 / CLI 0.2.0)
+
+### Storage
+| Location | Owner | Contents |
+|---|---|---|
+| Phone `context.filesDir/{combos,payloads}.json` | Android app (SSOT) | full library; secure payload `value` is always `""` |
+| Android Keystore (`AndroidKeystoreVault`) | Android app | secure payload values only |
+| `/sdcard/Android/data/com.sj010.ghid/files/{combos,payloads}.json` | Android app (mirror) | scrubbed copy for CLI cache reads |
+| `~/.config/ghid/cache/{combos,payloads,meta}.json` | CLI (read-only cache) | last synced mirror, dir `0700`, files `0600` |
+| `~/.config/ghid/cache/idempotency.json` | CLI | 10-minute replay ledger for mutating commands |
+
+On first launch the app copies legacy external files into `filesDir` once. Secure
+payload values detected in a legacy file are moved into Keystore and the file is
+rewritten scrubbed. Every library mutation writes internal storage and the external
+mirror synchronously.
+
+### Library broadcasts (`ACTION_CMD`)
+`HidCommandReceiver` handles these synchronously, so `adb shell am broadcast`
+returns after the write completes. All inputs are validated at the receiver boundary.
+
+| `cmd` | Extras | Behavior |
+|---|---|---|
+| `combo_save` | `--es name`, `--es sequence`, optional `--es os`, `--es emoji`, `--es description`, `--ez favorite` | upsert combo; absent optional extras preserve existing values |
+| `combo_fav` | `--es name`, optional `--ez favorite` | set favorite (or toggle when absent) |
+| `combo_delete` | `--es name` | delete combo |
+| `payload_save` | `--es name`, `--es type` (`type`/`raw`), `--es value_b64`, optional `--ez secure true` | upsert payload; secure values go to Keystore; raw hex validated; `type=raw` with empty value clears |
+| `payload_delete` | `--es name` | delete payload and Keystore entry |
+| `state_export` | none | rewrite internal store files and the scrubbed external mirror |
+
+`cmd=combo` resolves saved combo names and payloads (including secure values) on
+the phone before dispatching. `payloads_b64` carries ephemeral JSON overrides and
+is never persisted.
+
+The CLI reads the mirror by sending `state_export` first, then `cat` on the two
+mirror files. Secure payload values never appear in the mirror or cache.

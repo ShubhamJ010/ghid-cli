@@ -1,357 +1,155 @@
 # ghid-cli
 
-Command-line companion and terminal UI for [GhostHID](https://github.com/ShubhamJ010/ghost-hid).
+Agent-native executor and interface for [GhostHID](https://github.com/ShubhamJ010/ghost-hid).
 
-GhostHID turns an Android phone into a physical Bluetooth Human Interface Device (HID) peripheral. `ghid-cli` controls the phone over ADB through USB or Wi-Fi. It sends keystrokes, mouse clicks, key combos, and automated login sequences to a paired Windows, macOS, or Linux computer. The target computer requires no drivers or companion software. It detects the phone as a standard wireless keyboard and mouse.
+GhostHID turns an Android phone into a physical Bluetooth HID keyboard and mouse. The Android app is the only source of truth for saved combos and payloads. `ghid` drives the phone over ADB (USB or Wi-Fi) to execute saved combos, run ad-hoc sequences, and send library edits to the app. It keeps only a read-only mirror cache for offline reads and dry-runs.
 
 ```mermaid
 flowchart LR
-    Host["Host Machine (macOS / Linux)<br/><code>ghid</code> CLI / Automation Scripts"] -- ADB (USB / Wi-Fi) --> Phone["Android Phone (API 28+)<br/>GhostHID App (Bluetooth HID Service)"]
-    Phone -- Bluetooth Classic HID<br/>(L2CAP PSM 0x11 / 0x13) --> Target["Target Computer<br/>(Windows / macOS / Linux)"]
-
-    classDef node fill:#F4F6F7,stroke:#34495E,stroke-width:2px,color:#1C2833
-    class Host,Phone,Target node
+    Host["Host (macOS) ghid CLI / Agents"] -- ADB --> Phone["Android Phone (API 28+)<br/>GhostHID app: library SSOT + HID service"]
+    Phone -- Bluetooth Classic HID --> Target["Target Computer (Windows / macOS / Linux)"]
 ```
 
-## Why GhostHID
-
-macOS cannot act as a Bluetooth HID device to control another computer. Android 9 and newer includes the `BluetoothHidDevice` API. GhostHID uses an Android phone as an input bridge, letting scripts and terminal tools on macOS or Linux type and click on a separate computer.
-
-### Automation and agent support
-
-- Every command supports `--json` for scripts, CI pipelines, and automated tools.
-- In JSON mode, `ghid-cli` disables interactive prompts and alternate screen buffers.
-- Exit codes distinguish transport drops from invalid arguments and device errors.
-- Low-latency keystroke injection, bracket macro sequences, and raw HID reports allow full target control without accessibility APIs.
-
-## Documentation
-
-Complete architecture specifications, execution flows, wire protocol definitions, troubleshooting runbooks, and Architecture Decision Records (ADRs) are indexed in the **[Documentation Index](docs/README.md)**.
-
-## Quick start
-
-### 1. Install the CLI
-Symlink `ghid` into your path and install the manual page:
-
-```bash
-./ghid install-bin
-```
-
-Verify the installation:
-```bash
-which ghid
-man ghid
-```
-
-To remove the link and manual page:
-```bash
-ghid uninstall-bin
-```
-
-### 2. Connect the phone via ADB
-Enable Developer Options and USB Debugging on the phone. Connect over USB or Wi-Fi:
-
-```bash
-adb connect 192.168.1.80:41839
-```
-
-### 3. Automated device setup & remote APK installation
-Run `ghid setup` to automatically inspect the connected phone, fetch the latest release APK directly from GitHub ([ShubhamJ010/ghost-hid](https://github.com/ShubhamJ010/ghost-hid)), grant all runtime permissions (`-g`), configure battery optimization whitelist, launch the background HID service, and auto-sync your library:
-
-```bash
-ghid setup
-```
-
-### 4. Pair the phone to the target computer
-Pair the phone and target computer over Bluetooth before first use. See [Bluetooth pairing setup](#bluetooth-pairing-setup) for the required pairing options.
-
-> [!NOTE]
-> During ACPI sleep states such as Modern Standby, S3, or S4, most laptops turn off their internal Bluetooth controllers. Tap a key or press the power button on the target laptop to wake the Bluetooth radio before connecting with `ghid`.
-
-## Interactive console
-
-Running `ghid` without arguments opens the full-screen terminal console:
-
-```bash
-ghid
-```
-
-```text
-┌────────────────────────────────────────────────────────┐
-  Phone Device:    KB2001 (192.168.1.80:43047)
-  Gateway HID:     READY
-  Target Laptop:   LP-TZD-0X114650 [38:FC:98:E8:E3:87] -> ● CONNECTED
-  Cached Login:    Administrator
-└────────────────────────────────────────────────────────┘
-Actions:
-  [1] Login      - Windows unlock & credential injection (Pinned Favorite)
-  [2] Lock       - Instant Windows lock screen (Win + L)
-  [3] Sleep      - Hardware ACPI sleep sequence
-  [4] quick      - Quick send keystrokes or raw HID report (default: Type)
-  [5] payloads   - Manage payloads & secrets ({NAME})
-  [6] combo      - Create, send & edit sequences across OSs
-  [d] devices    - Registered target devices & add new Windows/Mac
-  [7] reconnect  - Re-trigger Bluetooth HID connection
-  [8] doctor     - Run full hardware & gateway diagnostic check
-  [0] exit       - Disconnect Bluetooth & terminate phone service
-```
-
-## Command-line usage and automation API
-
-All commands accept `--json` for automation.
-
-### Diagnostics (`doctor`)
-Checks ADB connectivity, package installation, Bluetooth status, profile registration, target connection, and Keychain storage:
-
-```bash
-ghid doctor --json
-```
-
-Example JSON response:
-```json
-{
-  "adb_available": true,
-  "adb_path": "/opt/homebrew/bin/adb",
-  "apk_installed": true,
-  "bluetooth_on": true,
-  "cached_user": "Administrator",
-  "device_connected": true,
-  "device_model": "KB2001",
-  "device_name": "OnePlus 8T",
-  "device_serial": "192.168.1.80:41839",
-  "gateway_connected": true,
-  "gateway_registered": true,
-  "has_cached_password": true,
-  "keychain_available": true,
-  "registered_devices": 1,
-  "selected_device": {
-    "id": "dev-1",
-    "name": "LP-TZD-0X114650",
-    "address": "38:FC:98:E8:E3:87",
-    "platform": "windows",
-    "selected": true
-  },
-  "payloads_count": 3,
-  "target_address": "38:FC:98:E8:E3:87",
-  "target_laptop": "LP-TZD-0X114650",
-  "version": "0.1.0"
-}
-```
-
-### Connection status (`status`)
-Inspects active connection state:
-
-```bash
-ghid status --json
-```
-
-Exits with code 0 if the HID link is connected, and code 1 if disconnected.
-
-### Automated login (`login`)
-Unlock using stored Keychain credentials:
-
-```bash
-ghid login
-```
-
-Store credentials in Keychain and unlock:
-```bash
-ghid login -u "Administrator" -p "SecretPassword123" --save
-```
-
-### Screen lock and sleep (`lock`, `sleep`)
-```bash
-# Lock screen with Win + L
-ghid lock
-
-# ACPI sleep sequence with 5-second countdown
-ghid sleep --countdown 5
-```
-
-### Bi-directional sync (`sync`)
-The Android app storage at `/sdcard/Android/data/com.sj010.ghid/files/` is the authoritative source for combos and payloads. The CLI pulls updates from the phone on startup. CLI updates push to the phone and refresh the app state:
-
-```bash
-# Bi-directional sync: pull remote changes, merge local additions, push back
-ghid sync
-
-# Pull only: phone wins conflicts, keeps local additions
-ghid sync --pull
-
-# Push only: pushes local cache, scrubs secrets, reloads phone app
-ghid sync --push
-
-# Machine-readable output
-ghid sync --json
-```
-
-Secure payload values stay in the local Keychain and never cross the link. Remote references arrive scrubbed and sync counts them as `payloads_skipped_secure`.
-
-### Quick send (`quick`)
-Unified entry point for typing text, action sequences, and raw HID reports. Report ID is inferred from byte length:
-
-```bash
-# Keystroke typing
-ghid quick "git status"
-ghid quick "Administrator" --json
-
-# Chained macros and media keys
-ghid combo "{playpause}" --json
-ghid combo "{PLAY_PAUSE}" --json
-ghid combo "{WIN_SLEEP}" --json
-
-# Raw HID reports with inferred report ID
-ghid quick --raw "02"               # 1 byte  -> Report ID 3 (System Control: Sleep)
-ghid quick --raw "cd00"             # 2 bytes -> Report ID 4 (Consumer: Play/Pause)
-ghid quick --raw "01000000"         # 4 bytes -> Report ID 2 (Mouse: Left Click)
-ghid quick --raw "08000f0000000000" # 8 bytes -> Report ID 1 (Keyboard: Win/Cmd + L)
-```
-
-### Mouse actions (`click`, `mouse`)
-GhostHID operates at the USB HID report layer without knowledge of screen geometry. Mouse clicks execute at the cursor's current resting position:
-
-```bash
-# In-place clicks
-ghid click                          # Left click
-ghid click left                     # Explicit left click
-ghid click right                    # Right click
-ghid click middle                   # Middle click
-ghid click double                   # Double click
-ghid click --count 3                # Consecutive clicks
-
-# Mouse gesture dispatcher
-ghid mouse click-left
-ghid mouse scroll-up
-ghid mouse scroll-down
-```
-
-### Combos and macros (`combo`)
-```bash
-# Keyboard chords
-ghid combo "win+r"
-ghid combo "ctrl+shift+esc"
-
-# Mouse gestures on Report ID 2
-ghid combo mouse click-left
-ghid combo mouse scroll-up
-
-# Token and syntax discovery
-ghid combo schema --json
-ghid combo keys --json
-
-# Validate sequence syntax
-ghid combo validate "{mod+s}{700ms}rustdesk{400ms}{Enter}" --json
-ghid combo validate "{cmd+s}" --os macos --json
-
-# Save named combo
-ghid combo save "Open RustDesk" "{mod+s}{700ms}rustdesk{400ms}{Enter}" --os windows --emoji "🚀" --json
-ghid combo save "Spotlight" "cmd+space" --os macos --emoji "🔍" --json
-
-# List, send, and delete combos
-ghid combo list --json
-ghid combo list --os macos --json
-ghid combo send "Open RustDesk" --json
-ghid combo delete "Open RustDesk" --json
-```
-
-Saved combos live in `~/.config/ghid/combos.json`.
-
-### Target device management (`devices`)
-Manage multiple target computers:
-
-```bash
-# Scan bonded Bluetooth devices from the phone
-ghid devices scan --json
-
-# List registered target devices
-ghid devices list --json
-
-# Register target computer
-ghid devices add --name "MacBook Pro M3" --addr "F8:FF:C2:11:22:33" --os macos --select
-
-# Switch active connection
-ghid devices select "dev-1"
-ghid devices select "F8:FF:C2:11:22:33"
-ghid devices select "MacBook Pro M3"
-
-# Remove target device
-ghid devices delete "F8:FF:C2:11:22:33" -f
-```
-
-Profiles live in `~/.config/ghid/config.json`.
-
-### Credential vault (`creds`)
-Manage credentials stored in the macOS Keychain under service `ghost-hid`:
-
-```bash
-ghid creds status --json
-ghid creds set -u "Administrator" -p "SecretPassword123"
-ghid creds clear
-```
-
-### Log viewing (`logs`, `tail`, `filelog`)
-```bash
-# Last 50 lines from Android gateway logcat
-ghid logs -n 50
-
-# Live stream logcat output
-ghid tail
-
-# Full persistent log from phone storage
-ghid filelog
-```
-
-## Bracket sequence syntax
-
-GhostHID uses a unified `{...}` bracket sequence syntax across Go, Kotlin, and the TUI:
-
-```text
-user@example.com{Tab}{PASSWORD}{Enter}{500ms}{mod+s}{100ms}{WIN_SLEEP}
-```
-
-### Syntax rules
-1. Plain text outside braces is typed literally.
-2. `{{` escapes a literal `{`.
-3. Braced durations such as `{500ms}` and `{1s}` introduce execution delays.
-4. Tokens with `+` execute modifier chords such as `{mod+s}` and `{ctrl+alt+del}`. The `mod` modifier resolves to Command on macOS and Ctrl on Windows and Linux.
-5. Standard keys include `{Tab}`, `{Enter}`, `{Escape}`, `{Space}`, and `{F1}` through `{F24}`. Consumer media keys include `{VolumeUp}`, `{VolumeDown}`, `{Mute}`, and `{playpause}`.
-6. Mouse gestures include `{click-left}`, `{click-right}`, `{click-middle}`, `{double-click}`, `{scroll-up}`, and `{scroll-down}`.
-7. Braced identifiers that are not keys or gestures, such as `{PASSWORD}`, `{EMAIL}`, or `{WIN_SLEEP}`, resolve against the payload store.
-
-### Payloads (`ghid payload`)
-Payloads store reusable text strings, secure credentials, and raw HID reports:
-
-```bash
-# List payloads
-ghid payload list --json
-
-# Store plain or raw payload
-ghid payload set username "user@example.com"
-ghid payload set WIN_SLEEP "02" --raw
-
-# Store encrypted secret in hardware Keychain or Keystore enclave
-ghid payload set password "Secret123!" --secure
-
-# Read or delete payload
-ghid payload get username
-ghid payload delete username
-```
-
-## Bluetooth pairing setup
-
-To ensure the target operating system binds the phone as an HID keyboard instead of an audio device:
-
-1. Clear existing pairings on both the target computer and the phone with `ghid unpair`.
-2. Run `ghid start` and verify `ghid status --json` shows `"registered": true`.
-3. In Windows Settings -> Bluetooth & devices -> Bluetooth devices discovery, set discovery mode to **Advanced**.
-4. Click **Add device > Bluetooth**, select the phone, and confirm the numeric passkey on both devices.
-
-## Building from source
-
-Prerequisites: Go 1.21 or newer.
+## Agent-native contract (schema 2.0.0)
+
+- Discover the full contract at runtime: `ghid help`, `ghid help combos|payloads|devices`, `ghid help <command>`, `ghid schema --format json`, `ghid schema <command> --format json`, `ghid schema grammar --format json`.
+- JSON when stdout is not a TTY; human output on a TTY. Override with `--json`, `--format json|table`, or `GHID_FORMAT`.
+- Envelope: `{ok:true,data,meta:{schema_version,cli_version,request_id,latency_ms}}` or `{ok:false,error:{code,message,retryable,...},meta}`.
+- Exit codes: `0` success, `1` runtime/not found/state, `2` transport (ADB/device), `3` validation/usage/confirmation.
+- `--dry-run` previews cached steps without dispatching. Secure payloads show `•••••••• (device only)`; refs missing from cache show `resolved_on_phone`.
+- Destructive commands require `--yes` in JSON/non-TTY mode (`confirmation_required`, exit 3).
+- `--idempotency-key <key>` replays a successful mutating response for 10 minutes.
+- Safety tiers (`read`, `write`, `destructive`) and all flags are in `ghid schema`.
+
+See [docs/agent-integration.md](docs/agent-integration.md) for the full guide and [ADR-016](docs/decisions/ADR-016-android-ssot-agent-native-cli.md) for the design.
+
+## Storage model
+
+| Location | Role |
+|---|---|
+| Android app-private `filesDir/{combos,payloads}.json` | Source of truth |
+| Android Keystore (`AndroidKeystoreVault`) | Secure payload values only |
+| `Android/data/com.sj010.ghid/files/{combos,payloads}.json` | Scrubbed mirror written by the app |
+| `~/.config/ghid/cache/{combos,payloads,meta}.json` | CLI read-only cache |
+| `~/.config/ghid/config.json` | Host target-device config |
+
+The CLI never saves combos or payloads locally and never pushes cache back to the phone.
+
+## Install and setup
 
 ```bash
 go build -o ghid ./cmd/ghid
+go install ./cmd/ghid
+./ghid install-bin          # ~/.local/bin/ghid symlink + man page
 ```
+
+Enable USB or wireless ADB on the phone, then:
+
+```bash
+ghid setup                  # install latest release APK, grant permissions, start service, connect, sync cache
+ghid sync                   # refresh local cache from the Android app (Android -> cache only)
+```
+
+## Commands
+
+### Execute
+
+```bash
+ghid run "Open RustDesk"                       # saved combo, resolved on the phone
+ghid run "Open RustDesk" --dry-run --format json
+ghid exec '{win+r}{500ms}notepad{Enter}'       # ad-hoc sequence, not saved
+ghid exec '{mod+s}' --os macos --dry-run
+ghid exec '{ctrl+alt+del}{1s}{Escape}{USERNAME}{Tab}{PASSWORD}{Enter}' --set USERNAME=alice
+ghid login                                     # saved Login combo (Keystore secrets stay on phone)
+ghid lock
+ghid sleep
+```
+
+### Library (Android SSOT)
+
+```bash
+ghid combos list --format json                 # refreshes cache unless --offline
+ghid combos show "Login" --format json
+ghid save "Open Terminal" '{mod+r}{500ms}terminal{Enter}' --desc "Open terminal" --os linux
+ghid combos fav "Login"                        # --off false to unpin
+ghid combos delete "Old" --yes
+
+ghid payloads list --format json
+ghid payloads show username --format json
+printf '%s' 's3cret' | ghid payloads set password --secure --stdin
+ghid payloads set WIN_SLEEP 02 --type raw
+ghid payloads set username --clear
+ghid payloads delete old_name --yes
+```
+
+`payloads set` accepts a positional value, `--stdin`, or `GHID_PAYLOAD_VALUE`. Secure values are base64-encoded to the app, stored only in Android Keystore, and never echoed. `payloads show` on a secure payload returns `secure_payload_device_only`.
+
+### Input
+
+```bash
+ghid quick "hello"
+ghid quick --raw "02"                          # 1 byte  -> Report 3 (System Control)
+ghid quick --raw "cd00"                        # 2 bytes -> Report 4 (Consumer)
+ghid quick --raw "08000f0000000000"            # 8 bytes -> Report 1 (Keyboard)
+ghid raw cd00 --hold 3s
+ghid click left                                # resting cursor position only
+ghid click double
+ghid mouse scroll-up
+```
+
+`click 100 200` returns `coordinates_not_supported` (exit 3). Coordinates and cursor movement are not supported.
+
+### Devices, connection, diagnostics
+
+```bash
+ghid status --format json                      # exit 1 while HID link disconnected
+ghid doctor --format json
+ghid devices list|scan|add|select|delete
+ghid connect [MAC] | disconnect | unpair --yes
+ghid start | stop | restart
+ghid logs --lines 100 | filelog
+ghid setup | install-apk | install-bin | uninstall-bin | man
+ghid help [resource|command]               # group help lists actions and flags from the registry
+ghid schema [command|grammar]
+```
+
+## Sequence grammar
+
+```text
+user{Tab}{PASSWORD}{Enter}{500ms}{mod+s}{WIN_SLEEP}
+```
+
+1. Plain text outside braces is typed literally; `{{` escapes `{`.
+2. `{500ms}`, `{1s}`, `{0.5s}` are delays.
+3. `{mod+s}`, `{ctrl+alt+del}`, `{cmd+space}` are chords; `mod` = Command on macOS, Ctrl on Windows/Linux.
+4. Keys include `{Tab}`, `{Enter}`, `{Escape}`, `{F1}`..`{F24}`, media keys (`{VolumeUp}`, `{playpause}`), and mouse actions (`{click-left}`, `{scroll-up}`).
+5. Other braced identifiers (`{PASSWORD}`, `{WIN_SLEEP}`) are payloads resolved on the phone.
+6. `{TOKEN:duration}` holds momentary tokens (e.g. `{WIN_SLEEP:3s}`).
+
+Full token list: `ghid schema grammar --format json`.
+
+## Interactive mode
+
+Running `ghid` with no arguments on a TTY opens a cached-library dashboard:
+
+- `Enter` runs the selected saved combo, or sends the selected `{PAYLOAD}` in the Payloads view
+- `n` opens a create/update form for the current view: combo name, sequence, OS; or payload name, value, type, Keystore toggle (secure values are masked and never printed)
+- `Tab` / `p` switches between the Combos and Payloads views
+- `t` switches to the next registered target
+- `q` opens quick send (sequence DSL; payload names autocomplete inside `{` with Tab)
+- `r` refreshes the cache from the phone
+- `ctrl+c` quits
+
+In the form: `Enter` saves to the phone, `Tab` / `Shift+Tab` moves between fields, `←` / `→` changes options, and `Esc` cancels. Combo sequences also get payload autocomplete on `{`.
+
+## Building and docs
+
+Prerequisites: Go 1.21+ (built and verified with Go 1.27).
+
+```bash
+gofmt -w cmd internal && go vet ./... && go build ./...
+```
+
+Docs index: [docs/README.md](docs/README.md). Manual: `man ghid`.
 
 License: MIT
