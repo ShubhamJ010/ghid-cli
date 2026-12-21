@@ -664,6 +664,3 @@ func isPureDigits(s string) bool {
 	}
 	return true
 }
-
-// PayloadResolver resolves a payload name to its string value, whether it is a raw HID report, and error.
-type PayloadResolver func(name string) (value string, isRaw bool, err error)
